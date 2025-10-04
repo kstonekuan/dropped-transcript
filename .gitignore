@@ -1,0 +1,7 @@
+node_modules
+dist
+.vscode
+.claude
+
+# Whisper models (users must download separately)
+src-tauri/models/*.bin
