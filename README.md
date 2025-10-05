@@ -5,11 +5,14 @@ Real-time transcription app with network drop awareness. See exactly which parts
 ## Features
 
 - **Native Offline Transcription** - Uses Whisper.cpp (whisper-rs) for fast, accurate speech recognition
-- **Network Drop Detection** - Real-time monitoring with RTT tracking
+- **Dual Network Monitoring Modes**:
+  - **Simulated Mode** - For testing without a peer connection
+  - **Real WebRTC Mode** - P2P connection with heartbeat monitoring (100ms intervals)
+- **Real-time RTT Tracking** - Monitor network latency with sub-second precision
 - **Visual Feedback** - Color-coded transcript showing delivered (normal) vs missed (red) segments
 - **Cross-Platform** - Windows, macOS, Linux via Tauri
 - **Fully Offline** - No internet required for transcription
-- **Bundled Model** - Whisper model included in app, no separate downloads needed
+- **STUN-based NAT Traversal** - Connects peers behind firewalls
 
 ## Tech Stack
 
@@ -23,14 +26,16 @@ Real-time transcription app with network drop awareness. See exactly which parts
 ```
 dropped-transcript/
 ├── src/              # Frontend (Solid.js UI)
-│   ├── App.tsx
+│   ├── App.tsx       # Main UI with mode toggle & WebRTC setup
+│   ├── App.css       # Styling
 │   ├── services/     # Audio capture
 │   └── stores/       # State management
 ├── src-tauri/        # Backend (Rust)
 │   ├── src/
-│   │   ├── lib.rs    # Tauri commands
-│   │   ├── whisper.rs # Transcription
-│   │   └── network.rs # Network monitoring
+│   │   ├── lib.rs         # Tauri commands
+│   │   ├── whisper.rs     # Transcription engine
+│   │   ├── network.rs     # Network monitor (dual mode)
+│   │   └── webrtc_peer.rs # WebRTC P2P connection
 │   └── models/       # Whisper model files
 └── PRD.md           # Product requirements
 ```
@@ -75,19 +80,51 @@ The final app will bundle everything (Rust binary, Whisper model, frontend) into
 
 ## Usage
 
+### Basic Setup
+
 1. **Start the app**
-2. **Enter model path** (in dev: full path to `src-tauri/models/ggml-tiny-q5_1.bin`)
-3. **Click "Start Recording"**
-4. **Speak into your microphone**
-5. **Watch the transcript** appear with color coding:
+2. **Choose Network Monitoring Mode**:
+   - **Simulated** - For quick testing without peer setup
+   - **Real** - For actual WebRTC connection monitoring
+3. **Enter model path** (in dev: full path to `src-tauri/models/ggml-tiny-q5_1.bin`)
+4. **Click "Start Recording"**
+5. **Speak into your microphone**
+6. **Watch the transcript** appear with color coding:
    - Normal text = delivered (network OK)
    - Red text = missed (network drop)
 
-## Network Monitoring
+### WebRTC Connection Setup (Real Mode)
 
-The app simulates network monitoring via Rust backend. In production, this would connect to a WebRTC peer to detect actual network drops.
+To test real network monitoring with another instance:
 
-For testing, the network status can be simulated via Tauri commands.
+#### Option 1: You Initiate Connection
+
+1. Select **Real WebRTC Connection** mode
+2. Click **"Create Offer"**
+3. Copy the SDP offer (JSON text)
+4. Send it to your peer (via email, chat, etc.)
+5. Receive their SDP answer
+6. Paste the answer in the "Paste Peer's Answer" field
+7. Click **"Connect"**
+
+#### Option 2: Peer Initiates Connection
+
+1. Select **Real WebRTC Connection** mode
+2. Receive SDP offer from your peer
+3. Paste it in the "Paste Peer's Offer" field
+4. Click **"Create Answer"**
+5. Copy your SDP answer
+6. Send it back to your peer
+
+Once connected, heartbeats will be exchanged every 100ms and RTT will be displayed.
+
+### Simulated Mode (For Testing)
+
+No peer setup required. The network status will be simulated - you can use the browser console to call:
+```javascript
+await invoke("mark_network_connected", { rtt: 50 });
+await invoke("mark_network_disconnected");
+```
 
 ## Configuration
 
@@ -116,25 +153,36 @@ params.set_n_threads(4);  // Adjust thread count
 ## Architecture
 
 ```
-┌─────────────────────┐
-│   Frontend (Solid)  │
-│   - Audio Capture   │
-│   - UI Display      │
-└──────────┬──────────┘
-           │ invoke("transcribe_audio_chunk")
-           │ Float32 PCM audio
+┌─────────────────────────┐
+│   Frontend (Solid.js)   │
+│   - Audio Capture       │
+│   - UI Display          │
+│   - Mode Toggle         │
+└──────────┬──────────────┘
+           │ Tauri Commands
+           │ - transcribe_audio_chunk
+           │ - set_network_mode
+           │ - create_webrtc_offer/answer
            ↓
-┌─────────────────────┐
-│  Backend (Rust)     │
-│  - whisper-rs       │
-│  - Network Monitor  │
-└──────────┬──────────┘
+┌─────────────────────────┐      ┌──────────────────┐
+│   Backend (Rust)        │◄────►│  Remote Peer     │
+│   - whisper-rs          │      │  (WebRTC)        │
+│   - NetworkMonitor      │      └──────────────────┘
+│     • Simulated mode    │             ▲
+│     • Real WebRTC mode  │             │
+│   - WebRTCPeer          │      STUN Server
+│     • Data channel      │      (NAT Traversal)
+│     • Heartbeat (100ms) │
+│     • RTT calculation   │
+└──────────┬──────────────┘
            │ Returns: transcript + network status
            ↓
-┌─────────────────────┐
-│  UI (Color-coded)   │
-│  Delivered / Missed │
-└─────────────────────┘
+┌─────────────────────────┐
+│  UI (Color-coded)       │
+│  - Delivered (normal)   │
+│  - Missed (red)         │
+│  - RTT display          │
+└─────────────────────────┘
 ```
 
 ## Development

@@ -146,3 +146,14 @@ export async function initializeWhisper(modelPath: string): Promise<void> {
 		throw error;
 	}
 }
+
+export async function setNetworkMode(
+	mode: "simulated" | "real",
+): Promise<void> {
+	try {
+		await invoke("set_network_mode", { mode });
+	} catch (error) {
+		console.error("Failed to set network mode:", error);
+		throw error;
+	}
+}

@@ -2,17 +2,35 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetworkMode {
+    Simulated,
+    Real,
+}
+
+impl NetworkMode {
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "simulated" => Some(Self::Simulated),
+            "real" => Some(Self::Real),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkStatus {
     pub connection_ok: bool,
     pub rtt: Option<u64>,
     pub timestamp: u64,
+    pub mode: NetworkMode,
 }
 
 pub struct NetworkMonitor {
     status: Arc<Mutex<NetworkStatus>>,
     last_heartbeat: Arc<Mutex<Option<Instant>>>,
     connection_timeout_ms: u64,
+    mode: Arc<Mutex<NetworkMode>>,
 }
 
 impl NetworkMonitor {
@@ -22,10 +40,28 @@ impl NetworkMonitor {
                 connection_ok: false,
                 rtt: None,
                 timestamp: current_timestamp_ms(),
+                mode: NetworkMode::Simulated,
             })),
             last_heartbeat: Arc::new(Mutex::new(None)),
             connection_timeout_ms,
+            mode: Arc::new(Mutex::new(NetworkMode::Simulated)),
         }
+    }
+
+    pub fn set_mode(&self, mode: NetworkMode) {
+        if let Ok(mut m) = self.mode.lock() {
+            *m = mode;
+        }
+        if let Ok(mut status) = self.status.lock() {
+            status.mode = mode;
+        }
+    }
+
+    pub fn get_mode(&self) -> NetworkMode {
+        self.mode
+            .lock()
+            .map(|m| *m)
+            .unwrap_or(NetworkMode::Simulated)
     }
 
     pub fn update_status(&self, connection_ok: bool, rtt: Option<u64>) {
@@ -43,11 +79,13 @@ impl NetworkMonitor {
     }
 
     pub fn get_status(&self) -> NetworkStatus {
+        let mode = self.get_mode();
         let Ok(status) = self.status.lock() else {
             return NetworkStatus {
                 connection_ok: false,
                 rtt: None,
                 timestamp: current_timestamp_ms(),
+                mode,
             };
         };
 
@@ -62,6 +100,7 @@ impl NetworkMonitor {
                             connection_ok: false,
                             rtt: None,
                             timestamp: current_timestamp_ms(),
+                            mode,
                         };
                     }
                 }

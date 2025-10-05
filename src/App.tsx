@@ -1,14 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
-import { createSignal, For, onCleanup, onMount } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { AudioCaptureService } from "./services/audioCapture";
 import {
 	clearTranscript,
 	initializeWhisper,
 	processAudioChunk,
+	setNetworkMode,
 	setRecordingStatus,
 	useTranscriptStore,
 } from "./stores/transcriptStore";
 import "./App.css";
+
+type NetworkMode = "simulated" | "real";
 
 function App() {
 	const [transcriptStore] = useTranscriptStore();
@@ -16,6 +19,12 @@ function App() {
 	const [isInitialized, setIsInitialized] = createSignal(false);
 	const [errorMessage, setErrorMessage] = createSignal("");
 	const [modelPath, setModelPath] = createSignal("");
+	const [networkMode, setNetworkModeSignal] =
+		createSignal<NetworkMode>("simulated");
+	const [showWebRTCSetup, setShowWebRTCSetup] = createSignal(false);
+	const [sdpOffer, setSdpOffer] = createSignal("");
+	const [sdpAnswer, setSdpAnswer] = createSignal("");
+	const [webrtcStatus, setWebrtcStatus] = createSignal("");
 
 	onMount(async () => {
 		try {
@@ -65,6 +74,68 @@ function App() {
 		clearTranscript();
 	}
 
+	async function handleNetworkModeChange(mode: NetworkMode) {
+		setNetworkModeSignal(mode);
+		await setNetworkMode(mode);
+		if (mode === "real") {
+			setShowWebRTCSetup(true);
+		} else {
+			setShowWebRTCSetup(false);
+		}
+	}
+
+	async function handleCreateOffer() {
+		try {
+			setWebrtcStatus("Creating offer...");
+			const offer = await invoke<string>("create_webrtc_offer");
+			setSdpOffer(offer);
+			setWebrtcStatus(
+				"Offer created. Share with peer and paste their answer below.",
+			);
+		} catch (error) {
+			setWebrtcStatus(`Error: ${error}`);
+		}
+	}
+
+	async function handleCreateAnswer() {
+		try {
+			setWebrtcStatus("Creating answer...");
+			const answer = await invoke<string>("create_webrtc_answer", {
+				offer: sdpOffer(),
+			});
+			setSdpAnswer(answer);
+			setWebrtcStatus("Answer created. Share with peer.");
+		} catch (error) {
+			setWebrtcStatus(`Error: ${error}`);
+		}
+	}
+
+	async function handleSetAnswer() {
+		try {
+			setWebrtcStatus("Setting answer...");
+			await invoke("set_webrtc_answer", { answer: sdpAnswer() });
+			setWebrtcStatus("Connected! Heartbeat monitoring active.");
+		} catch (error) {
+			setWebrtcStatus(`Error: ${error}`);
+		}
+	}
+
+	async function handleCloseConnection() {
+		try {
+			await invoke("close_webrtc_connection");
+			setWebrtcStatus("Connection closed");
+			setSdpOffer("");
+			setSdpAnswer("");
+		} catch (error) {
+			setWebrtcStatus(`Error: ${error}`);
+		}
+	}
+
+	function copyToClipboard(text: string) {
+		navigator.clipboard.writeText(text);
+		setWebrtcStatus("Copied to clipboard!");
+	}
+
 	onCleanup(() => {
 		audioService().stop();
 	});
@@ -72,6 +143,141 @@ function App() {
 	return (
 		<main class="container">
 			<h1>Dropped Transcript Monitor</h1>
+
+			<div class="network-mode-selector">
+				<h3>Network Monitoring Mode:</h3>
+				<div class="radio-group">
+					<label>
+						<input
+							type="radio"
+							name="network-mode"
+							value="simulated"
+							checked={networkMode() === "simulated"}
+							onChange={() => handleNetworkModeChange("simulated")}
+						/>
+						Simulated (for testing)
+					</label>
+					<label>
+						<input
+							type="radio"
+							name="network-mode"
+							value="real"
+							checked={networkMode() === "real"}
+							onChange={() => handleNetworkModeChange("real")}
+						/>
+						Real WebRTC Connection
+					</label>
+				</div>
+			</div>
+
+			<Show when={showWebRTCSetup()}>
+				<div class="webrtc-setup">
+					<h3>WebRTC Connection Setup</h3>
+					<p class="webrtc-instructions">
+						To establish a peer-to-peer connection, you need to exchange SDP
+						offers/answers with another instance of this app.
+					</p>
+
+					<div class="webrtc-section">
+						<h4>Option 1: Create Offer (You initiate)</h4>
+						<button
+							type="button"
+							onClick={handleCreateOffer}
+							class="webrtc-button"
+						>
+							Create Offer
+						</button>
+						<Show when={sdpOffer()}>
+							<div class="sdp-display">
+								<label for="offer-display">Your Offer (share with peer):</label>
+								<textarea
+									id="offer-display"
+									readonly
+									value={sdpOffer()}
+									rows={4}
+								/>
+								<button
+									type="button"
+									onClick={() => copyToClipboard(sdpOffer())}
+									class="copy-button"
+								>
+									Copy
+								</button>
+							</div>
+							<div class="sdp-input">
+								<label for="answer-input">Paste Peer's Answer:</label>
+								<textarea
+									id="answer-input"
+									value={sdpAnswer()}
+									onInput={(e) => setSdpAnswer(e.currentTarget.value)}
+									rows={4}
+									placeholder="Paste SDP answer from peer here"
+								/>
+								<button
+									type="button"
+									onClick={handleSetAnswer}
+									class="webrtc-button"
+								>
+									Connect
+								</button>
+							</div>
+						</Show>
+					</div>
+
+					<div class="webrtc-section">
+						<h4>Option 2: Answer Offer (Peer initiates)</h4>
+						<div class="sdp-input">
+							<label for="offer-input">Paste Peer's Offer:</label>
+							<textarea
+								id="offer-input"
+								value={sdpOffer()}
+								onInput={(e) => setSdpOffer(e.currentTarget.value)}
+								rows={4}
+								placeholder="Paste SDP offer from peer here"
+							/>
+							<button
+								type="button"
+								onClick={handleCreateAnswer}
+								class="webrtc-button"
+							>
+								Create Answer
+							</button>
+						</div>
+						<Show when={sdpAnswer()}>
+							<div class="sdp-display">
+								<label for="answer-display">
+									Your Answer (share with peer):
+								</label>
+								<textarea
+									id="answer-display"
+									readonly
+									value={sdpAnswer()}
+									rows={4}
+								/>
+								<button
+									type="button"
+									onClick={() => copyToClipboard(sdpAnswer())}
+									class="copy-button"
+								>
+									Copy
+								</button>
+							</div>
+						</Show>
+					</div>
+
+					<Show when={webrtcStatus()}>
+						<div class="webrtc-status">{webrtcStatus()}</div>
+					</Show>
+
+					<button
+						type="button"
+						onClick={handleCloseConnection}
+						class="close-button"
+					>
+						Close Connection
+					</button>
+				</div>
+			</Show>
 
 			<div class="network-status">
 				<span

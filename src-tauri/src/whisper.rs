@@ -17,7 +17,9 @@ impl WhisperTranscriber {
         let params = WhisperContextParameters::default();
         let ctx = WhisperContext::new_with_params(model_path, params)?;
 
-        let mut context = self.context.lock()
+        let mut context = self
+            .context
+            .lock()
             .map_err(|e| anyhow::anyhow!("Failed to lock context: {e}"))?;
         *context = Some(ctx);
 
@@ -25,7 +27,9 @@ impl WhisperTranscriber {
     }
 
     pub fn transcribe(&self, pcm_f32: &[f32]) -> Result<Vec<String>> {
-        let context = self.context.lock()
+        let context = self
+            .context
+            .lock()
             .map_err(|e| anyhow::anyhow!("Failed to lock context: {e}"))?;
 
         let ctx = context

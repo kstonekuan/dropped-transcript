@@ -230,6 +230,136 @@ button:active {
 	background-color: #fee2e2;
 }
 
+.network-mode-selector {
+	background-color: rgba(0, 0, 0, 0.05);
+	border-radius: 8px;
+	padding: 1.5rem;
+	margin-bottom: 2rem;
+}
+
+.network-mode-selector h3 {
+	margin-top: 0;
+	margin-bottom: 1rem;
+}
+
+.radio-group {
+	display: flex;
+	gap: 2rem;
+	flex-wrap: wrap;
+}
+
+.radio-group label {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	cursor: pointer;
+	font-weight: 500;
+}
+
+.radio-group input[type="radio"] {
+	width: auto;
+	cursor: pointer;
+}
+
+.webrtc-setup {
+	background-color: rgba(57, 108, 216, 0.1);
+	border: 2px solid #396cd8;
+	border-radius: 8px;
+	padding: 1.5rem;
+	margin-bottom: 2rem;
+}
+
+.webrtc-setup h3 {
+	margin-top: 0;
+	margin-bottom: 1rem;
+	color: #396cd8;
+}
+
+.webrtc-instructions {
+	font-size: 0.9rem;
+	color: #6b7280;
+	margin-bottom: 1.5rem;
+}
+
+.webrtc-section {
+	background-color: rgba(255, 255, 255, 0.5);
+	border-radius: 8px;
+	padding: 1rem;
+	margin-bottom: 1.5rem;
+}
+
+.webrtc-section h4 {
+	margin-top: 0;
+	margin-bottom: 1rem;
+	font-size: 1rem;
+}
+
+.sdp-display,
+.sdp-input {
+	margin-bottom: 1rem;
+}
+
+.sdp-display label,
+.sdp-input label {
+	display: block;
+	font-weight: 500;
+	margin-bottom: 0.5rem;
+}
+
+textarea {
+	width: 100%;
+	border-radius: 8px;
+	border: 1px solid #d1d5db;
+	padding: 0.6em;
+	font-size: 0.9em;
+	font-family: monospace;
+	color: #0f0f0f;
+	background-color: #ffffff;
+	resize: vertical;
+	transition: border-color 0.25s;
+}
+
+textarea:focus {
+	outline: none;
+	border-color: #396cd8;
+}
+
+.webrtc-button {
+	background-color: #396cd8;
+	margin-top: 0.5rem;
+}
+
+.webrtc-button:hover {
+	background-color: #2d5ab8;
+}
+
+.copy-button {
+	background-color: #10b981;
+	margin-top: 0.5rem;
+}
+
+.copy-button:hover {
+	background-color: #059669;
+}
+
+.close-button {
+	background-color: #ef4444;
+}
+
+.close-button:hover {
+	background-color: #dc2626;
+}
+
+.webrtc-status {
+	background-color: rgba(59, 130, 246, 0.1);
+	border: 1px solid #3b82f6;
+	border-radius: 8px;
+	padding: 1rem;
+	margin-bottom: 1rem;
+	font-size: 0.9rem;
+	color: #1e40af;
+}
+
 @media (prefers-color-scheme: dark) {
 	:root {
 		color: #f6f6f6;
@@ -280,5 +410,32 @@ button:active {
 
 	.legend-color.missed {
 		background-color: #7f1d1d;
+	}
+
+	.network-mode-selector {
+		background-color: rgba(255, 255, 255, 0.05);
+	}
+
+	.webrtc-setup {
+		background-color: rgba(57, 108, 216, 0.2);
+	}
+
+	.webrtc-instructions {
+		color: #9ca3af;
+	}
+
+	.webrtc-section {
+		background-color: rgba(0, 0, 0, 0.3);
+	}
+
+	textarea {
+		color: #ffffff;
+		background-color: #374151;
+		border-color: #4b5563;
+	}
+
+	.webrtc-status {
+		background-color: rgba(59, 130, 246, 0.2);
+		color: #93c5fd;
 	}
 }

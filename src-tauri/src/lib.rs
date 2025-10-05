@@ -1,10 +1,14 @@
+#![allow(clippy::needless_pass_by_value, clippy::used_underscore_binding)] // Tauri macros
+
 mod network;
+mod webrtc_peer;
 mod whisper;
 
-use network::{NetworkMonitor, NetworkStatus};
+use network::{NetworkMode, NetworkMonitor, NetworkStatus};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
+use webrtc_peer::WebRTCPeer;
 use whisper::WhisperTranscriber;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,10 +27,10 @@ pub struct TranscriptResult {
 struct AppState {
     transcriber: Arc<WhisperTranscriber>,
     network_monitor: Arc<NetworkMonitor>,
+    webrtc_peer: Arc<Mutex<Option<WebRTCPeer>>>,
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned AppHandle
 fn get_bundled_model_path(app: tauri::AppHandle) -> Result<String, String> {
     let resource_path = app
         .path()
@@ -36,7 +40,8 @@ fn get_bundled_model_path(app: tauri::AppHandle) -> Result<String, String> {
     let model_path = resource_path.join("models").join("ggml-tiny-q5_1.bin");
 
     if model_path.exists() {
-        model_path.to_str()
+        model_path
+            .to_str()
             .ok_or_else(|| "Invalid model path".to_string())
             .map(std::string::ToString::to_string)
     } else {
@@ -45,12 +50,12 @@ fn get_bundled_model_path(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned values for deserialization
 fn initialize_whisper(
     model_path: String,
     state: tauri::State<Arc<Mutex<AppState>>>,
 ) -> Result<String, String> {
-    let app_state = state.lock()
+    let app_state = state
+        .lock()
         .map_err(|e| format!("Failed to lock state: {e}"))?;
 
     app_state
@@ -62,12 +67,12 @@ fn initialize_whisper(
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned values for deserialization
 fn transcribe_audio_chunk(
     pcm_f32: Vec<f32>,
     state: tauri::State<Arc<Mutex<AppState>>>,
 ) -> Result<TranscriptResult, String> {
-    let app_state = state.lock()
+    let app_state = state
+        .lock()
         .map_err(|e| format!("Failed to lock state: {e}"))?;
 
     let segment_texts = app_state
@@ -78,18 +83,21 @@ fn transcribe_audio_chunk(
     let network_status = app_state.network_monitor.get_status();
 
     #[allow(clippy::cast_possible_truncation)]
-    let segments = segment_texts.into_iter().map(|text| {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-            .unwrap_or(0);
+    let segments = segment_texts
+        .into_iter()
+        .map(|text| {
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or(0);
 
-        TranscriptSegment {
-            text,
-            timestamp,
-            was_delivered: network_status.connection_ok,
-        }
-    }).collect();
+            TranscriptSegment {
+                text,
+                timestamp,
+                was_delivered: network_status.connection_ok,
+            }
+        })
+        .collect();
 
     Ok(TranscriptResult {
         segments,
@@ -98,40 +106,160 @@ fn transcribe_audio_chunk(
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned State
 fn get_network_status(state: tauri::State<Arc<Mutex<AppState>>>) -> NetworkStatus {
-    state.lock()
-        .map_or_else(|_| NetworkStatus {
+    state.lock().map_or_else(
+        |_| NetworkStatus {
             connection_ok: false,
             rtt: None,
             timestamp: 0,
-        }, |app_state| app_state.network_monitor.get_status())
+            mode: NetworkMode::Simulated,
+        },
+        |app_state| app_state.network_monitor.get_status(),
+    )
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned State
-fn simulate_network_heartbeat(
-    rtt: u64,
+fn set_network_mode(
+    mode: String,
     state: tauri::State<Arc<Mutex<AppState>>>,
-) {
+) -> Result<String, String> {
+    let network_mode =
+        NetworkMode::from_str(&mode).ok_or_else(|| format!("Invalid network mode: {mode}"))?;
+
+    if let Ok(app_state) = state.lock() {
+        app_state.network_monitor.set_mode(network_mode);
+        Ok(format!("Network mode set to: {mode}"))
+    } else {
+        Err("Failed to lock app state".to_string())
+    }
+}
+
+#[tauri::command]
+async fn create_webrtc_offer(
+    state: tauri::State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let (network_monitor, webrtc_peer_mutex) = {
+        let app_state = state
+            .lock()
+            .map_err(|e| format!("Failed to lock state: {e}"))?;
+        (
+            Arc::clone(&app_state.network_monitor),
+            Arc::clone(&app_state.webrtc_peer),
+        )
+    };
+
+    let peer = WebRTCPeer::new(network_monitor);
+    let offer = peer
+        .create_offer()
+        .await
+        .map_err(|e| format!("Failed to create offer: {e}"))?;
+
+    *webrtc_peer_mutex
+        .lock()
+        .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))? = Some(peer);
+
+    Ok(offer)
+}
+
+#[tauri::command]
+async fn create_webrtc_answer(
+    offer: String,
+    state: tauri::State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let (network_monitor, webrtc_peer_mutex) = {
+        let app_state = state
+            .lock()
+            .map_err(|e| format!("Failed to lock state: {e}"))?;
+        (
+            Arc::clone(&app_state.network_monitor),
+            Arc::clone(&app_state.webrtc_peer),
+        )
+    };
+
+    let peer = WebRTCPeer::new(network_monitor);
+    let answer = peer
+        .create_answer(&offer)
+        .await
+        .map_err(|e| format!("Failed to create answer: {e}"))?;
+
+    *webrtc_peer_mutex
+        .lock()
+        .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))? = Some(peer);
+
+    Ok(answer)
+}
+
+#[tauri::command]
+async fn set_webrtc_answer(
+    answer: String,
+    state: tauri::State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let webrtc_peer_mutex = {
+        let app_state = state
+            .lock()
+            .map_err(|e| format!("Failed to lock state: {e}"))?;
+        Arc::clone(&app_state.webrtc_peer)
+    };
+
+    let peer = {
+        let peer_guard = webrtc_peer_mutex
+            .lock()
+            .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))?;
+        peer_guard
+            .as_ref()
+            .ok_or_else(|| "No WebRTC peer connection".to_string())?
+            .clone()
+    };
+
+    peer.set_answer(&answer)
+        .await
+        .map_err(|e| format!("Failed to set answer: {e}"))?;
+
+    Ok("Answer set successfully".to_string())
+}
+
+#[tauri::command]
+async fn close_webrtc_connection(
+    state: tauri::State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let webrtc_peer_mutex = {
+        let app_state = state
+            .lock()
+            .map_err(|e| format!("Failed to lock state: {e}"))?;
+        Arc::clone(&app_state.webrtc_peer)
+    };
+
+    let peer = {
+        let mut peer_guard = webrtc_peer_mutex
+            .lock()
+            .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))?;
+        peer_guard.take()
+    };
+
+    if let Some(peer) = peer {
+        peer.close()
+            .await
+            .map_err(|e| format!("Failed to close connection: {e}"))?;
+    }
+
+    Ok("Connection closed".to_string())
+}
+
+#[tauri::command]
+fn simulate_network_heartbeat(rtt: u64, state: tauri::State<Arc<Mutex<AppState>>>) {
     if let Ok(app_state) = state.lock() {
         app_state.network_monitor.simulate_heartbeat(rtt);
     }
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned State
-fn mark_network_connected(
-    rtt: u64,
-    state: tauri::State<Arc<Mutex<AppState>>>,
-) {
+fn mark_network_connected(rtt: u64, state: tauri::State<Arc<Mutex<AppState>>>) {
     if let Ok(app_state) = state.lock() {
         app_state.network_monitor.mark_connected(rtt);
     }
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri requires owned State
 fn mark_network_disconnected(state: tauri::State<Arc<Mutex<AppState>>>) {
     if let Ok(app_state) = state.lock() {
         app_state.network_monitor.mark_disconnected();
@@ -143,6 +271,7 @@ pub fn run() {
     let app_state = Arc::new(Mutex::new(AppState {
         transcriber: Arc::new(WhisperTranscriber::new()),
         network_monitor: Arc::new(NetworkMonitor::new(500)),
+        webrtc_peer: Arc::new(Mutex::new(None)),
     }));
 
     #[allow(clippy::expect_used)] // Application must exit if Tauri fails to start
@@ -154,6 +283,11 @@ pub fn run() {
             initialize_whisper,
             transcribe_audio_chunk,
             get_network_status,
+            set_network_mode,
+            create_webrtc_offer,
+            create_webrtc_answer,
+            set_webrtc_answer,
+            close_webrtc_connection,
             simulate_network_heartbeat,
             mark_network_connected,
             mark_network_disconnected
