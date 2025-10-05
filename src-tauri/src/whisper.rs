@@ -2,6 +2,31 @@ use anyhow::Result;
 use std::sync::{Arc, Mutex};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
+/// Check if audio chunk is silent/blank based on RMS energy
+fn is_silent_audio(pcm_f32: &[f32], threshold: f32) -> bool {
+    if pcm_f32.is_empty() {
+        return true;
+    }
+
+    // Calculate RMS (Root Mean Square) energy
+    let sum_squares: f32 = pcm_f32.iter().map(|&sample| sample * sample).sum();
+    #[allow(clippy::cast_precision_loss)]
+    let rms = (sum_squares / pcm_f32.len() as f32).sqrt();
+
+    rms < threshold
+}
+
+/// Check if text contains only noise patterns (punctuation, ellipses, brackets, etc.)
+fn is_noise_only(text: &str) -> bool {
+    // Remove common noise patterns and check if anything meaningful remains
+    let cleaned = text
+        .chars()
+        .filter(|c| !matches!(c, '.' | ',' | '!' | '?' | '-' | '_' | '[' | ']' | '(' | ')' | ' ' | '\n' | '\t'))
+        .collect::<String>();
+
+    cleaned.is_empty()
+}
+
 pub struct WhisperTranscriber {
     context: Arc<Mutex<Option<WhisperContext>>>,
 }
@@ -27,6 +52,11 @@ impl WhisperTranscriber {
     }
 
     pub fn transcribe(&self, pcm_f32: &[f32]) -> Result<Vec<String>> {
+        // Early return if audio is silent (threshold: 0.01 for normalized audio)
+        if is_silent_audio(pcm_f32, 0.01) {
+            return Ok(Vec::new());
+        }
+
         let context = self
             .context
             .lock()
@@ -54,7 +84,13 @@ impl WhisperTranscriber {
                 .get_segment(i)
                 .ok_or_else(|| anyhow::anyhow!("Failed to get segment {i}"))?;
             let segment_text = segment.to_str()?;
-            if !segment_text.trim().is_empty() {
+            let trimmed = segment_text.trim();
+
+            // Filter out empty segments, noise, and Whisper's blank audio marker
+            if !trimmed.is_empty()
+                && trimmed.len() > 1
+                && !is_noise_only(trimmed)
+                && !trimmed.contains("[BLANK_AUDIO]") {
                 segments.push(segment_text.to_string());
             }
         }

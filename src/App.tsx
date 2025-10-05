@@ -7,6 +7,7 @@ import {
 	processAudioChunk,
 	setNetworkMode,
 	setRecordingStatus,
+	updateNetworkStatus,
 	useTranscriptStore,
 } from "./stores/transcriptStore";
 import "./App.css";
@@ -25,6 +26,7 @@ function App() {
 	const [sdpOffer, setSdpOffer] = createSignal("");
 	const [sdpAnswer, setSdpAnswer] = createSignal("");
 	const [webrtcStatus, setWebrtcStatus] = createSignal("");
+	const [isSimulatedConnected, setIsSimulatedConnected] = createSignal(false);
 
 	onMount(async () => {
 		try {
@@ -134,6 +136,18 @@ function App() {
 	function copyToClipboard(text: string) {
 		navigator.clipboard.writeText(text);
 		setWebrtcStatus("Copied to clipboard!");
+	}
+
+	async function toggleSimulatedConnection() {
+		const newStatus = !isSimulatedConnected();
+		setIsSimulatedConnected(newStatus);
+		if (newStatus) {
+			await invoke("mark_network_connected", { rtt: 50 });
+			updateNetworkStatus(true, 50);
+		} else {
+			await invoke("mark_network_disconnected");
+			updateNetworkStatus(false, null);
+		}
 	}
 
 	onCleanup(() => {
@@ -290,6 +304,15 @@ function App() {
 				{transcriptStore().currentRtt !== null && (
 					<span class="rtt-display">RTT: {transcriptStore().currentRtt}ms</span>
 				)}
+				<Show when={networkMode() === "simulated"}>
+					<button
+						type="button"
+						onClick={toggleSimulatedConnection}
+						class="toggle-button"
+					>
+						{isSimulatedConnected() ? "Disconnect" : "Connect"}
+					</button>
+				</Show>
 			</div>
 
 			{!isInitialized() && (

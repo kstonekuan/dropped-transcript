@@ -31,6 +31,8 @@
 			"icons/icon.icns",
 			"icons/icon.ico"
 		],
-		"resources": ["models/ggml-tiny-q5_1.bin"]
+		"resources": [
+			"models/ggml-tiny.en-q5_1.bin"
+		]
 	}
 }

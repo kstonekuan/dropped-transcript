@@ -11,6 +11,10 @@ use tauri::Manager;
 use webrtc_peer::WebRTCPeer;
 use whisper::WhisperTranscriber;
 
+/// Default bundled Whisper model filename
+/// NOTE: This must match the model specified in tauri.conf.json resources
+const DEFAULT_MODEL_FILENAME: &str = "ggml-tiny.en-q5_1.bin";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptSegment {
     pub text: String,
@@ -37,7 +41,7 @@ fn get_bundled_model_path(app: tauri::AppHandle) -> Result<String, String> {
         .resource_dir()
         .map_err(|e| format!("Failed to get resource dir: {e}"))?;
 
-    let model_path = resource_path.join("models").join("ggml-tiny-q5_1.bin");
+    let model_path = resource_path.join("models").join(DEFAULT_MODEL_FILENAME);
 
     if model_path.exists() {
         model_path

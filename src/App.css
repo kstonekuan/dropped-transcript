@@ -439,3 +439,12 @@ textarea:focus {
 		color: #93c5fd;
 	}
 }
+
+.toggle-button {
+	background-color: #f97316;
+	margin-left: 1rem;
+}
+
+.toggle-button:hover {
+	background-color: #ea580c;
+}

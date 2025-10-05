@@ -7,6 +7,12 @@ export class AudioCaptureService {
 
 	async initialize(): Promise<void> {
 		try {
+			if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+				throw new Error(
+					"Media devices API not available. Please ensure the app has microphone permissions enabled.",
+				);
+			}
+
 			this.mediaStream = await navigator.mediaDevices.getUserMedia({
 				audio: {
 					sampleRate: 16000,

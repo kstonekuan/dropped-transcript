@@ -89,8 +89,9 @@ impl NetworkMonitor {
             };
         };
 
-        // Check if connection timed out
-        if status.connection_ok {
+        // Only check timeout in Real mode, not in Simulated mode
+        // In Simulated mode, the user manually controls connection state
+        if mode == NetworkMode::Real && status.connection_ok {
             if let Ok(last_heartbeat) = self.last_heartbeat.lock() {
                 if let Some(last_hb) = *last_heartbeat {
                     let elapsed = last_hb.elapsed();
