@@ -1,6 +1,15 @@
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+/// A transcribed segment with text and timing information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentData {
+    pub text: String,
+    pub start_time_cs: i64, // start time in centiseconds (10ms units)
+    pub end_time_cs: i64,   // end time in centiseconds
+}
 
 /// Check if audio chunk is silent/blank based on RMS energy
 fn is_silent_audio(pcm_f32: &[f32], threshold: f32) -> bool {
@@ -51,7 +60,7 @@ impl WhisperTranscriber {
         Ok(())
     }
 
-    pub fn transcribe(&self, pcm_f32: &[f32]) -> Result<Vec<String>> {
+    pub fn transcribe(&self, pcm_f32: &[f32]) -> Result<Vec<SegmentData>> {
         // Early return if audio is silent (threshold: 0.01 for normalized audio)
         if is_silent_audio(pcm_f32, 0.01) {
             return Ok(Vec::new());
@@ -102,7 +111,11 @@ impl WhisperTranscriber {
                 && trimmed.len() > 1
                 && !is_noise_only(trimmed)
                 && !trimmed.contains("[BLANK_AUDIO]") {
-                segments.push(segment_text.to_string());
+                segments.push(SegmentData {
+                    text: segment_text.to_string(),
+                    start_time_cs: segment.start_timestamp(),
+                    end_time_cs: segment.end_timestamp(),
+                });
             }
         }
 

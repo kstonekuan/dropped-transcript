@@ -8,6 +8,8 @@ export interface TranscriptSegment {
 	isPartial: boolean;
 	wasDelivered: boolean; // true if network was OK when segment was processed
 	networkStatusAtCapture: boolean; // network status at the time of capture
+	start_time_cs: number; // segment start time in centiseconds (10ms units)
+	end_time_cs: number; // segment end time in centiseconds
 }
 
 export interface TranscriptStore {
@@ -15,6 +17,57 @@ export interface TranscriptStore {
 	isRecording: boolean;
 	networkStatus: boolean;
 	currentRtt: number | null;
+}
+
+// Helper function to calculate overlap percentage between two time ranges
+function calculateOverlapPercentage(
+	start1_cs: number,
+	end1_cs: number,
+	start2_cs: number,
+	end2_cs: number,
+): number {
+	// No overlap if ranges don't intersect
+	if (end1_cs <= start2_cs || end2_cs <= start1_cs) {
+		return 0;
+	}
+
+	// Calculate overlap duration
+	const overlapStart = Math.max(start1_cs, start2_cs);
+	const overlapEnd = Math.min(end1_cs, end2_cs);
+	const overlapDuration = overlapEnd - overlapStart;
+
+	// Calculate percentage relative to the shorter segment
+	const duration1 = end1_cs - start1_cs;
+	const duration2 = end2_cs - start2_cs;
+	const shorterDuration = Math.min(duration1, duration2);
+
+	return (overlapDuration / shorterDuration) * 100;
+}
+
+// Helper function to check if a segment is a duplicate
+function isDuplicateSegment(
+	newSegment: { start_time_cs: number; end_time_cs: number; text: string },
+	existingSegments: TranscriptSegment[],
+	overlapThreshold: number = 50, // 50% overlap indicates duplicate
+): boolean {
+	// Check against recent segments (last 10 for efficiency)
+	const recentSegments = existingSegments.slice(-10);
+
+	for (const existing of recentSegments) {
+		const overlapPercentage = calculateOverlapPercentage(
+			newSegment.start_time_cs,
+			newSegment.end_time_cs,
+			existing.start_time_cs,
+			existing.end_time_cs,
+		);
+
+		// If there's significant overlap, consider it a duplicate
+		if (overlapPercentage >= overlapThreshold) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 const [transcriptStore, setTranscriptStore] = createSignal<TranscriptStore>({
@@ -33,6 +86,8 @@ export function addTranscriptSegment(
 	timestamp: number,
 	isPartial: boolean,
 	networkStatus: boolean,
+	start_time_cs: number,
+	end_time_cs: number,
 ): void {
 	if (!text.trim()) return;
 
@@ -43,6 +98,8 @@ export function addTranscriptSegment(
 		isPartial,
 		wasDelivered: networkStatus,
 		networkStatusAtCapture: networkStatus,
+		start_time_cs,
+		end_time_cs,
 	};
 
 	setTranscriptStore((prev) => ({
@@ -99,7 +156,10 @@ export function clearTranscript(): void {
 	});
 }
 
-export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
+export async function processAudioChunk(
+	pcmF32: Float32Array,
+	captureTimestampMs: number,
+): Promise<void> {
 	try {
 		const audioLengthSec = pcmF32.length / 16000;
 		console.log(
@@ -112,6 +172,8 @@ export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
 				text: string;
 				timestamp: number;
 				was_delivered: boolean;
+				start_time_cs: number;
+				end_time_cs: number;
 			}>;
 			network_status: {
 				connection_ok: boolean;
@@ -120,6 +182,7 @@ export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
 			};
 		}>("transcribe_audio_chunk", {
 			pcmF32: Array.from(pcmF32),
+			captureTimestampMs: captureTimestampMs,
 		});
 
 		const elapsedMs = performance.now() - startTime;
@@ -136,17 +199,48 @@ export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
 			result.network_status.rtt,
 		);
 
-		// Add transcript segments
+		// Add transcript segments with deduplication
+		const currentSegments = transcriptStore().segments;
+		let addedCount = 0;
+		let duplicateCount = 0;
+
 		for (const segment of result.segments) {
 			if (segment.text.trim()) {
+				// Check if this segment is a duplicate
+				if (
+					isDuplicateSegment(
+						{
+							start_time_cs: segment.start_time_cs,
+							end_time_cs: segment.end_time_cs,
+							text: segment.text,
+						},
+						currentSegments,
+					)
+				) {
+					duplicateCount++;
+					console.log(
+						`[Transcription] Skipping duplicate segment: "${segment.text}"`,
+					);
+					continue;
+				}
+
 				console.log("[Transcription] Segment:", segment.text);
 				addTranscriptSegment(
 					segment.text,
 					segment.timestamp,
 					false, // not partial anymore with whisper-rs
 					segment.was_delivered,
+					segment.start_time_cs,
+					segment.end_time_cs,
 				);
+				addedCount++;
 			}
+		}
+
+		if (duplicateCount > 0) {
+			console.log(
+				`[Transcription] Filtered out ${duplicateCount} duplicate segments, added ${addedCount} new segments`,
+			);
 		}
 	} catch (error) {
 		console.error("Failed to process audio chunk:", error);

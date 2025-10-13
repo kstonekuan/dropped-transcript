@@ -20,6 +20,8 @@ pub struct TranscriptSegment {
     pub text: String,
     pub timestamp: u64,
     pub was_delivered: bool,
+    pub start_time_cs: i64, // segment start time in centiseconds (10ms units)
+    pub end_time_cs: i64,   // segment end time in centiseconds
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,13 +75,14 @@ fn initialize_whisper(
 #[tauri::command]
 fn transcribe_audio_chunk(
     pcm_f32: Vec<f32>,
+    capture_timestamp_ms: u64,
     state: tauri::State<Arc<Mutex<AppState>>>,
 ) -> Result<TranscriptResult, String> {
     let app_state = state
         .lock()
         .map_err(|e| format!("Failed to lock state: {e}"))?;
 
-    let segment_texts = app_state
+    let segment_data = app_state
         .transcriber
         .transcribe(&pcm_f32)
         .map_err(|e| format!("Transcription failed: {e}"))?;
@@ -87,18 +90,27 @@ fn transcribe_audio_chunk(
     let network_status = app_state.network_monitor.get_status();
 
     #[allow(clippy::cast_possible_truncation)]
-    let segments = segment_texts
+    let segments = segment_data
         .into_iter()
-        .map(|text| {
+        .map(|data| {
             let timestamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
                 .unwrap_or(0);
 
+            // Calculate absolute timestamps by adding capture time to relative segment times
+            // Segment times are in centiseconds (10ms), convert to milliseconds for absolute time
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            let start_time_absolute_cs = (capture_timestamp_ms / 10) as i64 + data.start_time_cs;
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            let end_time_absolute_cs = (capture_timestamp_ms / 10) as i64 + data.end_time_cs;
+
             TranscriptSegment {
-                text,
+                text: data.text,
                 timestamp,
                 was_delivered: network_status.connection_ok,
+                start_time_cs: start_time_absolute_cs,
+                end_time_cs: end_time_absolute_cs,
             }
         })
         .collect();

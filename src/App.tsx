@@ -49,9 +49,9 @@ function App() {
 
 			// Initialize audio capture
 			await audioService().initialize();
-			audioService().onAudioChunkFloat32(async (chunk) => {
+			audioService().onAudioChunkFloat32(async (chunk, captureTimestampMs) => {
 				try {
-					await processAudioChunk(chunk);
+					await processAudioChunk(chunk, captureTimestampMs);
 				} catch (error) {
 					console.error("Error processing audio chunk:", error);
 				}

@@ -10,6 +10,8 @@
 		"serve": "vite preview",
 		"tauri": "tauri",
 		"typecheck": "tsc --noEmit",
+		"format": "biome format --write .",
+		"format:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml",
 		"lint": "biome check --write",
 		"check": "pnpm run typecheck && pnpm run lint"
 	},

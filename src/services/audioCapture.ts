@@ -13,13 +13,15 @@ export class AudioCaptureService {
 	private mediaStream: MediaStream | null = null;
 	private workletNode: AudioWorkletNode | null = null;
 	private source: MediaStreamAudioSourceNode | null = null;
-	private onAudioChunkFloat32Callback: ((chunk: Float32Array) => void) | null =
-		null;
+	private onAudioChunkFloat32Callback:
+		| ((chunk: Float32Array, captureTimestampMs: number) => void)
+		| null = null;
 
 	// Audio buffering for proper Whisper chunking
 	private audioBuffer: Float32Array[] = [];
 	private previousChunkForOverlap: Float32Array | null = null;
 	private totalBufferedSamples = 0;
+	private currentChunkStartTime: number | null = null; // Timestamp when current chunk started
 
 	async initialize(): Promise<void> {
 		try {
@@ -93,11 +95,16 @@ export class AudioCaptureService {
 	}
 
 	private bufferAudioData(audioData: Float32Array): void {
+		// Track when this chunk started (first audio data after previous chunk was sent)
+		if (this.totalBufferedSamples === 0) {
+			this.currentChunkStartTime = Date.now();
+		}
+
 		// Add new audio to buffer
 		this.audioBuffer.push(audioData);
 		this.totalBufferedSamples += audioData.length;
 
-		// Process when we have enough audio (15 seconds)
+		// Process when we have enough audio (3 seconds)
 		if (this.totalBufferedSamples >= this.CHUNK_SIZE_SAMPLES) {
 			const secondsBuffered = this.totalBufferedSamples / this.SAMPLE_RATE;
 			console.log(
@@ -116,6 +123,9 @@ export class AudioCaptureService {
 			offset += chunk.length;
 		}
 
+		// Calculate capture timestamp accounting for overlap
+		let captureTimestampMs = this.currentChunkStartTime || Date.now();
+
 		// Add overlap from previous chunk to maintain context
 		let audioToProcess: Float32Array;
 		if (this.previousChunkForOverlap) {
@@ -127,13 +137,17 @@ export class AudioCaptureService {
 			audioToProcess = new Float32Array(overlap.length + combinedBuffer.length);
 			audioToProcess.set(overlap, 0);
 			audioToProcess.set(combinedBuffer, overlap.length);
+
+			// Adjust timestamp to account for overlap (overlap duration in milliseconds)
+			const overlapDurationMs = (overlap.length / this.SAMPLE_RATE) * 1000;
+			captureTimestampMs -= overlapDurationMs;
 		} else {
 			audioToProcess = combinedBuffer;
 		}
 
-		// Send to transcription callback
+		// Send to transcription callback with capture timestamp
 		if (this.onAudioChunkFloat32Callback) {
-			this.onAudioChunkFloat32Callback(audioToProcess);
+			this.onAudioChunkFloat32Callback(audioToProcess, captureTimestampMs);
 		}
 
 		// Save current chunk for next overlap
@@ -142,9 +156,12 @@ export class AudioCaptureService {
 		// Clear buffer
 		this.audioBuffer = [];
 		this.totalBufferedSamples = 0;
+		this.currentChunkStartTime = null;
 	}
 
-	onAudioChunkFloat32(callback: (chunk: Float32Array) => void): void {
+	onAudioChunkFloat32(
+		callback: (chunk: Float32Array, captureTimestampMs: number) => void,
+	): void {
 		this.onAudioChunkFloat32Callback = callback;
 	}
 
@@ -176,6 +193,7 @@ export class AudioCaptureService {
 		this.audioBuffer = [];
 		this.previousChunkForOverlap = null;
 		this.totalBufferedSamples = 0;
+		this.currentChunkStartTime = null;
 		this.onAudioChunkFloat32Callback = null;
 	}
 }
