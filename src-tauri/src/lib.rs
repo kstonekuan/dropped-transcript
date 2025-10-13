@@ -11,7 +11,7 @@ use tauri::Manager;
 use webrtc_peer::WebRTCPeer;
 use whisper::WhisperTranscriber;
 
-/// Default bundled Whisper model filename
+/// Default bundled Whisper model filename (tiny for real-time performance)
 /// NOTE: This must match the model specified in tauri.conf.json resources
 const DEFAULT_MODEL_FILENAME: &str = "ggml-tiny.en-q5_1.bin";
 

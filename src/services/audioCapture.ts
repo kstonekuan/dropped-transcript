@@ -1,79 +1,158 @@
 export class AudioCaptureService {
+	// Configuration constants optimized for real-time transcription with tiny model
+	// 3 seconds: Optimal for real-time (Whisper-Streaming benchmark: 3.3s latency)
+	private readonly SAMPLE_RATE = 16000;
+	private readonly CHUNK_DURATION_SEC = 3; // 3 seconds per chunk (true real-time)
+	private readonly OVERLAP_DURATION_SEC = 1; // 1 second overlap prevents word splitting
+	private readonly CHUNK_SIZE_SAMPLES =
+		this.CHUNK_DURATION_SEC * this.SAMPLE_RATE;
+	private readonly OVERLAP_SIZE_SAMPLES =
+		this.OVERLAP_DURATION_SEC * this.SAMPLE_RATE;
+
 	private audioContext: AudioContext | null = null;
 	private mediaStream: MediaStream | null = null;
-	private processor: ScriptProcessorNode | null = null;
+	private workletNode: AudioWorkletNode | null = null;
 	private source: MediaStreamAudioSourceNode | null = null;
-	private onAudioChunkCallback: ((chunk: Int16Array) => void) | null = null;
+	private onAudioChunkFloat32Callback: ((chunk: Float32Array) => void) | null =
+		null;
+
+	// Audio buffering for proper Whisper chunking
+	private audioBuffer: Float32Array[] = [];
+	private previousChunkForOverlap: Float32Array | null = null;
+	private totalBufferedSamples = 0;
 
 	async initialize(): Promise<void> {
 		try {
+			console.log("[AudioCapture] Starting initialization...");
+
 			if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
 				throw new Error(
 					"Media devices API not available. Please ensure the app has microphone permissions enabled.",
 				);
 			}
 
+			console.log("[AudioCapture] Requesting microphone access...");
 			this.mediaStream = await navigator.mediaDevices.getUserMedia({
 				audio: {
-					sampleRate: 16000,
+					sampleRate: this.SAMPLE_RATE,
 					channelCount: 1,
 					echoCancellation: true,
 					noiseSuppression: true,
 				},
 			});
+			console.log("[AudioCapture] Microphone access granted");
 
-			this.audioContext = new AudioContext({ sampleRate: 16000 });
+			this.audioContext = new AudioContext({ sampleRate: this.SAMPLE_RATE });
 			this.source = this.audioContext.createMediaStreamSource(this.mediaStream);
+			console.log(
+				"[AudioCapture] AudioContext created, sample rate:",
+				this.audioContext.sampleRate,
+			);
 
-			// Create a script processor for capturing audio chunks
-			// Buffer size: 4096 samples = ~256ms at 16kHz (meets <1s requirement)
-			this.processor = this.audioContext.createScriptProcessor(4096, 1, 1);
+			// Load and create AudioWorklet processor
+			const workletUrl = new URL(
+				"../audioProcessor.worklet.ts",
+				import.meta.url,
+			).href;
+			console.log("[AudioCapture] Loading AudioWorklet...");
+			await this.audioContext.audioWorklet.addModule(workletUrl);
 
-			this.processor.onaudioprocess = (event) => {
-				const inputData = event.inputBuffer.getChannelData(0);
-				// Convert Float32Array to Int16Array for Vosk
-				const int16Data = this.convertFloat32ToInt16(inputData);
+			this.workletNode = new AudioWorkletNode(
+				this.audioContext,
+				"audio-capture-processor",
+			);
 
-				if (this.onAudioChunkCallback) {
-					this.onAudioChunkCallback(int16Data);
+			// Handle messages from the AudioWorklet
+			this.workletNode.port.onmessage = (event: MessageEvent) => {
+				const { type, data } = event.data;
+
+				if (type === "initialized") {
+					console.log("[AudioCapture] AudioWorklet processor ready");
+				} else if (type === "audioData") {
+					const audioData = new Float32Array(data);
+					this.bufferAudioData(audioData);
 				}
 			};
 
-			this.source.connect(this.processor);
-			this.processor.connect(this.audioContext.destination);
+			// Connect the audio graph
+			this.source.connect(this.workletNode);
+			this.workletNode.connect(this.audioContext.destination);
+			console.log("[AudioCapture] Audio graph connected");
+
+			// Resume AudioContext if suspended (required by browsers)
+			if (this.audioContext.state === "suspended") {
+				await this.audioContext.resume();
+				console.log("[AudioCapture] AudioContext resumed");
+			}
+
+			console.log("[AudioCapture] Initialization complete!");
 		} catch (error) {
 			console.error("Failed to initialize audio capture:", error);
 			throw error;
 		}
 	}
 
-	private convertFloat32ToInt16(float32Array: Float32Array): Int16Array {
-		const int16Array = new Int16Array(float32Array.length);
-		for (let i = 0; i < float32Array.length; i++) {
-			const sample = Math.max(-1, Math.min(1, float32Array[i]));
-			int16Array[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+	private bufferAudioData(audioData: Float32Array): void {
+		// Add new audio to buffer
+		this.audioBuffer.push(audioData);
+		this.totalBufferedSamples += audioData.length;
+
+		// Process when we have enough audio (15 seconds)
+		if (this.totalBufferedSamples >= this.CHUNK_SIZE_SAMPLES) {
+			const secondsBuffered = this.totalBufferedSamples / this.SAMPLE_RATE;
+			console.log(
+				`[AudioCapture] ${secondsBuffered.toFixed(1)}s buffered, sending to transcription...`,
+			);
+			this.processBufferedAudio();
 		}
-		return int16Array;
 	}
 
-	onAudioChunk(callback: (chunk: Int16Array) => void): void {
-		this.onAudioChunkCallback = callback;
+	private processBufferedAudio(): void {
+		// Concatenate all buffered chunks into a single array
+		const combinedBuffer = new Float32Array(this.totalBufferedSamples);
+		let offset = 0;
+		for (const chunk of this.audioBuffer) {
+			combinedBuffer.set(chunk, offset);
+			offset += chunk.length;
+		}
+
+		// Add overlap from previous chunk to maintain context
+		let audioToProcess: Float32Array;
+		if (this.previousChunkForOverlap) {
+			const overlapStart = Math.max(
+				0,
+				this.previousChunkForOverlap.length - this.OVERLAP_SIZE_SAMPLES,
+			);
+			const overlap = this.previousChunkForOverlap.slice(overlapStart);
+			audioToProcess = new Float32Array(overlap.length + combinedBuffer.length);
+			audioToProcess.set(overlap, 0);
+			audioToProcess.set(combinedBuffer, overlap.length);
+		} else {
+			audioToProcess = combinedBuffer;
+		}
+
+		// Send to transcription callback
+		if (this.onAudioChunkFloat32Callback) {
+			this.onAudioChunkFloat32Callback(audioToProcess);
+		}
+
+		// Save current chunk for next overlap
+		this.previousChunkForOverlap = combinedBuffer;
+
+		// Clear buffer
+		this.audioBuffer = [];
+		this.totalBufferedSamples = 0;
 	}
 
 	onAudioChunkFloat32(callback: (chunk: Float32Array) => void): void {
-		if (this.processor) {
-			this.processor.onaudioprocess = (event) => {
-				const inputData = event.inputBuffer.getChannelData(0);
-				const float32Data = new Float32Array(inputData);
-				callback(float32Data);
-			};
-		}
+		this.onAudioChunkFloat32Callback = callback;
 	}
 
 	stop(): void {
-		if (this.processor) {
-			this.processor.disconnect();
-			this.processor = null;
+		if (this.workletNode) {
+			this.workletNode.disconnect();
+			this.workletNode.port.close();
+			this.workletNode = null;
 		}
 
 		if (this.source) {
@@ -93,6 +172,10 @@ export class AudioCaptureService {
 			this.audioContext = null;
 		}
 
-		this.onAudioChunkCallback = null;
+		// Clear buffering state
+		this.audioBuffer = [];
+		this.previousChunkForOverlap = null;
+		this.totalBufferedSamples = 0;
+		this.onAudioChunkFloat32Callback = null;
 	}
 }

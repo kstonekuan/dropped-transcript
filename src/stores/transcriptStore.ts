@@ -101,6 +101,12 @@ export function clearTranscript(): void {
 
 export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
 	try {
+		const audioLengthSec = pcmF32.length / 16000;
+		console.log(
+			`[Transcription] Starting transcription of ${audioLengthSec.toFixed(1)}s audio (${pcmF32.length} samples)...`,
+		);
+		const startTime = performance.now();
+
 		const result = await invoke<{
 			segments: Array<{
 				text: string;
@@ -116,6 +122,14 @@ export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
 			pcmF32: Array.from(pcmF32),
 		});
 
+		const elapsedMs = performance.now() - startTime;
+		const elapsedSec = elapsedMs / 1000;
+		const realtimeFactor = audioLengthSec / elapsedSec;
+
+		console.log(
+			`[Transcription] Completed in ${elapsedSec.toFixed(2)}s (${realtimeFactor.toFixed(2)}x realtime) - ${result.segments.length} segments`,
+		);
+
 		// Update network status
 		updateNetworkStatus(
 			result.network_status.connection_ok,
@@ -125,6 +139,7 @@ export async function processAudioChunk(pcmF32: Float32Array): Promise<void> {
 		// Add transcript segments
 		for (const segment of result.segments) {
 			if (segment.text.trim()) {
+				console.log("[Transcription] Segment:", segment.text);
 				addTranscriptSegment(
 					segment.text,
 					segment.timestamp,

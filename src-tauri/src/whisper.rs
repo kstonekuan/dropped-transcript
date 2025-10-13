@@ -67,11 +67,22 @@ impl WhisperTranscriber {
             .ok_or_else(|| anyhow::anyhow!("Whisper context not initialized"))?;
 
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_n_threads(4);
+
+        // Performance and threading (optimized for tiny model with 5-second chunks)
+        // Tiny model is already very fast, using 2 threads is optimal for real-time
+        params.set_n_threads(2);
         params.set_translate(false);
-        params.set_single_segment(false);
+
+        // Real-time transcription optimizations
+        params.set_single_segment(false); // Allow multiple segments per chunk
+        params.set_no_context(false); // Maintain context across chunks for accuracy
+        params.set_language(Some("en")); // English-only for better performance
+
+        // Disable output during processing
         params.set_print_realtime(false);
         params.set_print_progress(false);
+        params.set_print_special(false);
+        params.set_print_timestamps(false);
 
         let mut state = ctx.create_state()?;
         state.full(params, pcm_f32)?;
