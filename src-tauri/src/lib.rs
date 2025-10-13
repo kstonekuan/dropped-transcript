@@ -100,9 +100,17 @@ fn transcribe_audio_chunk(
 
             // Calculate absolute timestamps by adding capture time to relative segment times
             // Segment times are in centiseconds (10ms), convert to milliseconds for absolute time
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            #[allow(
+                clippy::cast_sign_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_possible_wrap
+            )]
             let start_time_absolute_cs = (capture_timestamp_ms / 10) as i64 + data.start_time_cs;
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            #[allow(
+                clippy::cast_sign_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_possible_wrap
+            )]
             let end_time_absolute_cs = (capture_timestamp_ms / 10) as i64 + data.end_time_cs;
 
             TranscriptSegment {

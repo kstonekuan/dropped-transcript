@@ -30,7 +30,12 @@ fn is_noise_only(text: &str) -> bool {
     // Remove common noise patterns and check if anything meaningful remains
     let cleaned = text
         .chars()
-        .filter(|c| !matches!(c, '.' | ',' | '!' | '?' | '-' | '_' | '[' | ']' | '(' | ')' | ' ' | '\n' | '\t'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '.' | ',' | '!' | '?' | '-' | '_' | '[' | ']' | '(' | ')' | ' ' | '\n' | '\t'
+            )
+        })
         .collect::<String>();
 
     cleaned.is_empty()
@@ -110,7 +115,8 @@ impl WhisperTranscriber {
             if !trimmed.is_empty()
                 && trimmed.len() > 1
                 && !is_noise_only(trimmed)
-                && !trimmed.contains("[BLANK_AUDIO]") {
+                && !trimmed.contains("[BLANK_AUDIO]")
+            {
                 segments.push(SegmentData {
                     text: segment_text.to_string(),
                     start_time_cs: segment.start_timestamp(),

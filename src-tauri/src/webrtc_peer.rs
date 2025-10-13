@@ -183,36 +183,34 @@ impl WebRTCPeer {
         let network_monitor_clone = Arc::clone(&self.network_monitor);
         let data_channel_mutex = Arc::clone(&self.data_channel);
 
-        peer_connection
-            .on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
-                let monitor = Arc::clone(&network_monitor_clone);
-                let dc_mutex = Arc::clone(&data_channel_mutex);
-                let dc_clone = Arc::clone(&dc);
+        peer_connection.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+            let monitor = Arc::clone(&network_monitor_clone);
+            let dc_mutex = Arc::clone(&data_channel_mutex);
+            let dc_clone = Arc::clone(&dc);
 
-                Box::pin(async move {
-                    // Store data channel
-                    *dc_mutex.lock().await = Some(Arc::clone(&dc));
+            Box::pin(async move {
+                // Store data channel
+                *dc_mutex.lock().await = Some(Arc::clone(&dc));
 
-                    let monitor_open = Arc::clone(&monitor);
-                    dc.on_open(Box::new(move || {
-                        let m = Arc::clone(&monitor_open);
-                        Box::pin(async move {
-                            m.mark_connected(0);
-                        })
-                    }));
+                let monitor_open = Arc::clone(&monitor);
+                dc.on_open(Box::new(move || {
+                    let m = Arc::clone(&monitor_open);
+                    Box::pin(async move {
+                        m.mark_connected(0);
+                    })
+                }));
 
-                    let monitor_msg = Arc::clone(&monitor);
-                    dc_clone.on_message(Box::new(move |msg: DataChannelMessage| {
-                        let m = Arc::clone(&monitor_msg);
-                        Box::pin(async move {
-                            if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
-                                Self::handle_heartbeat_message(&m, &text);
-                            }
-                        })
-                    }));
-                })
-            }))
-            ;
+                let monitor_msg = Arc::clone(&monitor);
+                dc_clone.on_message(Box::new(move |msg: DataChannelMessage| {
+                    let m = Arc::clone(&monitor_msg);
+                    Box::pin(async move {
+                        if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
+                            Self::handle_heartbeat_message(&m, &text);
+                        }
+                    })
+                }));
+            })
+        }));
 
         // Store peer connection
         *self.peer_connection.lock().await = Some(Arc::clone(&peer_connection));
