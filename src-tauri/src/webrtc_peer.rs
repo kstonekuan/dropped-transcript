@@ -121,12 +121,22 @@ impl WebRTCPeer {
 
                     match state {
                         RTCPeerConnectionState::Connected => {
+                            println!("✅ WebRTC peer connected");
                             monitor.mark_connected(0);
                             peer.emit_status();
                         }
-                        RTCPeerConnectionState::Disconnected
-                        | RTCPeerConnectionState::Failed
-                        | RTCPeerConnectionState::Closed => {
+                        RTCPeerConnectionState::Disconnected => {
+                            println!("⚠️  WebRTC peer disconnected (temporary)");
+                            monitor.mark_disconnected();
+                            peer.emit_status();
+                        }
+                        RTCPeerConnectionState::Failed => {
+                            println!("❌ WebRTC peer failed (terminal state)");
+                            monitor.mark_disconnected();
+                            peer.emit_status();
+                        }
+                        RTCPeerConnectionState::Closed => {
+                            println!("🔒 WebRTC peer closed");
                             monitor.mark_disconnected();
                             peer.emit_status();
                         }
@@ -227,12 +237,22 @@ impl WebRTCPeer {
 
                     match state {
                         RTCPeerConnectionState::Connected => {
+                            println!("✅ WebRTC peer connected");
                             monitor.mark_connected(0);
                             peer.emit_status();
                         }
-                        RTCPeerConnectionState::Disconnected
-                        | RTCPeerConnectionState::Failed
-                        | RTCPeerConnectionState::Closed => {
+                        RTCPeerConnectionState::Disconnected => {
+                            println!("⚠️  WebRTC peer disconnected (temporary)");
+                            monitor.mark_disconnected();
+                            peer.emit_status();
+                        }
+                        RTCPeerConnectionState::Failed => {
+                            println!("❌ WebRTC peer failed (terminal state)");
+                            monitor.mark_disconnected();
+                            peer.emit_status();
+                        }
+                        RTCPeerConnectionState::Closed => {
+                            println!("🔒 WebRTC peer closed");
                             monitor.mark_disconnected();
                             peer.emit_status();
                         }

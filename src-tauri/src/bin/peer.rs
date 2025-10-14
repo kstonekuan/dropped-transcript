@@ -144,20 +144,37 @@ async fn handle_websocket(socket: WebSocket, state: Arc<AppState>) {
     println!("🔌 WebSocket client disconnected");
 }
 
-#[allow(clippy::too_many_lines)]
-async fn create_offer(state: Arc<AppState>) -> Result<()> {
-    println!("📝 Creating WebRTC offer...");
-
+/// Setup a new peer connection with monitoring
+/// Returns the peer, network monitor, and state change receiver
+async fn setup_peer_connection() -> Result<(
+    WebRTCPeer,
+    Arc<NetworkMonitor>,
+    broadcast::Receiver<dropped_transcript_lib::webrtc_peer::RTCPeerConnectionState>,
+)> {
     // Create fresh NetworkMonitor for this connection
     let new_monitor = Arc::new(NetworkMonitor::new(500));
     let peer = WebRTCPeer::new(Arc::clone(&new_monitor));
     peer.create_offer().await?;
 
     // Subscribe to connection state changes before storing the peer
-    let mut state_rx = peer.subscribe_state_changes();
+    let state_rx = peer.subscribe_state_changes();
+
+    Ok((peer, new_monitor, state_rx))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn create_offer(state: Arc<AppState>) -> Result<()> {
+    println!("📝 Creating WebRTC offer...");
+
+    let (peer, new_monitor, mut state_rx) = setup_peer_connection().await?;
+
     let state_clone = Arc::clone(&state);
     let offer_tx = state.offer_tx.clone();
     let mut ws_connect_rx = state.ws_connect_tx.subscribe();
+
+    // Store peer and monitor
+    *state.peer.lock().await = Some(peer);
+    *state.network_monitor.lock().await = new_monitor;
 
     // Spawn task to handle connection state changes
     let current_state_mutex = Arc::clone(&state.current_state);
@@ -182,10 +199,47 @@ async fn create_offer(state: Arc<AppState>) -> Result<()> {
                                 println!("🟢 Connected!");
                             }
                             RTCPeerConnectionState::Disconnected => {
-                                println!("🟡 Disconnected");
+                                println!("🟡 Disconnected (temporary, waiting for recovery...)");
                             }
                             RTCPeerConnectionState::Failed => {
-                                println!("🔴 Connection failed (waiting for network recovery...)");
+                                println!("🔴 Connection failed (terminal state - triggering full reconnection...)");
+
+                                // Close the old peer connection completely
+                                if let Some(old_peer) = state_clone.peer.lock().await.take() {
+                                    println!("🗑️  Closing failed peer connection...");
+                                    let _ = old_peer.close().await;
+                                }
+
+                                // Create a brand new peer connection
+                                println!("🔄 Creating new peer connection...");
+                                match setup_peer_connection().await {
+                                    Ok((new_peer, new_monitor, new_state_rx)) => {
+                                        // Update stored peer and monitor
+                                        *state_clone.peer.lock().await = Some(new_peer.clone());
+                                        *state_clone.network_monitor.lock().await = new_monitor;
+
+                                        // Update the state receiver to monitor the new peer
+                                        state_rx = new_state_rx;
+
+                                        // Reset state to New
+                                        current_rtc_state = RTCPeerConnectionState::New;
+                                        *current_state_mutex.lock().await = RTCPeerConnectionState::New;
+
+                                        // Broadcast new offer to WebSocket clients
+                                        if let (Some(sdp), Some(offer_id)) = (
+                                            new_peer.get_local_description().await,
+                                            new_peer.get_offer_id().await
+                                        ) {
+                                            let msg = SdpMessage { sdp, offer_id };
+                                            let _ = offer_tx.send(msg);
+                                            println!("✅ New peer created and offer broadcast to clients");
+                                        }
+                                    }
+                                    Err(e) => {
+                                        eprintln!("❌ Failed to create new peer connection: {e}");
+                                        break;
+                                    }
+                                }
                             }
                             _ => {}
                         }
@@ -239,9 +293,6 @@ async fn create_offer(state: Arc<AppState>) -> Result<()> {
             }
         }
     });
-
-    *state.peer.lock().await = Some(peer);
-    *state.network_monitor.lock().await = new_monitor;
 
     println!("✅ Offer created successfully");
     Ok(())
