@@ -1,7 +1,8 @@
 #![allow(clippy::needless_pass_by_value, clippy::used_underscore_binding)] // Tauri macros
 
-mod network;
-mod webrtc_peer;
+pub mod network;
+mod utils;
+pub mod webrtc_peer;
 mod whisper;
 
 use network::{NetworkMode, NetworkMonitor, NetworkStatus};
@@ -32,7 +33,7 @@ pub struct TranscriptResult {
 
 struct AppState {
     transcriber: Arc<WhisperTranscriber>,
-    network_monitor: Arc<NetworkMonitor>,
+    network_monitor: Arc<Mutex<Arc<NetworkMonitor>>>,
     webrtc_peer: Arc<Mutex<Option<WebRTCPeer>>>,
 }
 
@@ -87,16 +88,18 @@ fn transcribe_audio_chunk(
         .transcribe(&pcm_f32)
         .map_err(|e| format!("Transcription failed: {e}"))?;
 
-    let network_status = app_state.network_monitor.get_status();
+    let network_monitor = app_state
+        .network_monitor
+        .lock()
+        .map_err(|e| format!("Failed to lock network_monitor: {e}"))?
+        .clone();
+    let network_status = network_monitor.get_status();
 
     #[allow(clippy::cast_possible_truncation)]
     let segments = segment_data
         .into_iter()
         .map(|data| {
-            let timestamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-                .unwrap_or(0);
+            let timestamp = utils::current_timestamp_ms();
 
             // Calculate absolute timestamps by adding capture time to relative segment times
             // Segment times are in centiseconds (10ms), convert to milliseconds for absolute time
@@ -136,9 +139,17 @@ fn get_network_status(state: tauri::State<Arc<Mutex<AppState>>>) -> NetworkStatu
             connection_ok: false,
             rtt: None,
             timestamp: 0,
-            mode: NetworkMode::Simulated,
         },
-        |app_state| app_state.network_monitor.get_status(),
+        |app_state| {
+            app_state.network_monitor.lock().ok().map_or_else(
+                || NetworkStatus {
+                    connection_ok: false,
+                    rtt: None,
+                    timestamp: 0,
+                },
+                |monitor| monitor.get_status(),
+            )
+        },
     )
 }
 
@@ -147,12 +158,15 @@ fn set_network_mode(
     mode: String,
     state: tauri::State<Arc<Mutex<AppState>>>,
 ) -> Result<String, String> {
-    let network_mode =
-        NetworkMode::from_str(&mode).ok_or_else(|| format!("Invalid network mode: {mode}"))?;
+    let network_mode = mode.parse::<NetworkMode>().map_err(|e| e.to_string())?;
 
     if let Ok(app_state) = state.lock() {
-        app_state.network_monitor.set_mode(network_mode);
-        Ok(format!("Network mode set to: {mode}"))
+        if let Ok(monitor) = app_state.network_monitor.lock() {
+            monitor.set_mode(network_mode);
+            Ok(format!("Network mode set to: {mode}"))
+        } else {
+            Err("Failed to lock network monitor".to_string())
+        }
     } else {
         Err("Failed to lock app state".to_string())
     }
@@ -160,9 +174,10 @@ fn set_network_mode(
 
 #[tauri::command]
 async fn create_webrtc_offer(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<Mutex<AppState>>>,
 ) -> Result<String, String> {
-    let (network_monitor, webrtc_peer_mutex) = {
+    let (network_monitor_mutex, webrtc_peer_mutex) = {
         let app_state = state
             .lock()
             .map_err(|e| format!("Failed to lock state: {e}"))?;
@@ -172,11 +187,18 @@ async fn create_webrtc_offer(
         )
     };
 
-    let peer = WebRTCPeer::new(network_monitor);
+    // Create fresh NetworkMonitor for this connection (solves shared state race condition)
+    let new_monitor = Arc::new(NetworkMonitor::new(500));
+    let peer = WebRTCPeer::with_app_handle(Arc::clone(&new_monitor), app);
     let offer = peer
         .create_offer()
         .await
         .map_err(|e| format!("Failed to create offer: {e}"))?;
+
+    // Update the monitor reference atomically
+    *network_monitor_mutex
+        .lock()
+        .map_err(|e| format!("Failed to lock network_monitor: {e}"))? = new_monitor;
 
     *webrtc_peer_mutex
         .lock()
@@ -187,10 +209,11 @@ async fn create_webrtc_offer(
 
 #[tauri::command]
 async fn create_webrtc_answer(
+    app: tauri::AppHandle,
     offer: String,
     state: tauri::State<'_, Arc<Mutex<AppState>>>,
 ) -> Result<String, String> {
-    let (network_monitor, webrtc_peer_mutex) = {
+    let (network_monitor_mutex, webrtc_peer_mutex) = {
         let app_state = state
             .lock()
             .map_err(|e| format!("Failed to lock state: {e}"))?;
@@ -200,22 +223,43 @@ async fn create_webrtc_answer(
         )
     };
 
-    let peer = WebRTCPeer::new(network_monitor);
-    let answer = peer
-        .create_answer(&offer)
-        .await
-        .map_err(|e| format!("Failed to create answer: {e}"))?;
-
-    *webrtc_peer_mutex
+    // Check if peer already exists
+    let existing_peer = webrtc_peer_mutex
         .lock()
-        .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))? = Some(peer);
+        .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))?
+        .clone();
 
-    Ok(answer)
+    if let Some(peer) = existing_peer {
+        // Reuse existing peer - handle new offer (this supports ICE restart)
+        peer.handle_new_offer(&offer)
+            .await
+            .map_err(|e| format!("Failed to handle new offer: {e}"))
+    } else {
+        // Create new peer for initial connection
+        let new_monitor = Arc::new(NetworkMonitor::new(500));
+        let peer = WebRTCPeer::with_app_handle(Arc::clone(&new_monitor), app);
+        let answer = peer
+            .create_answer(&offer)
+            .await
+            .map_err(|e| format!("Failed to create answer: {e}"))?;
+
+        // Update the monitor reference atomically
+        *network_monitor_mutex
+            .lock()
+            .map_err(|e| format!("Failed to lock network_monitor: {e}"))? = new_monitor;
+
+        *webrtc_peer_mutex
+            .lock()
+            .map_err(|e| format!("Failed to lock webrtc_peer: {e}"))? = Some(peer);
+
+        Ok(answer)
+    }
 }
 
 #[tauri::command]
 async fn set_webrtc_answer(
     answer: String,
+    offer_id: String,
     state: tauri::State<'_, Arc<Mutex<AppState>>>,
 ) -> Result<String, String> {
     let webrtc_peer_mutex = {
@@ -235,7 +279,7 @@ async fn set_webrtc_answer(
             .clone()
     };
 
-    peer.set_answer(&answer)
+    peer.set_answer(&answer, &offer_id)
         .await
         .map_err(|e| format!("Failed to set answer: {e}"))?;
 
@@ -272,29 +316,36 @@ async fn close_webrtc_connection(
 #[tauri::command]
 fn simulate_network_heartbeat(rtt: u64, state: tauri::State<Arc<Mutex<AppState>>>) {
     if let Ok(app_state) = state.lock() {
-        app_state.network_monitor.simulate_heartbeat(rtt);
+        if let Ok(monitor) = app_state.network_monitor.lock() {
+            monitor.simulate_heartbeat(rtt);
+        }
     }
 }
 
 #[tauri::command]
 fn mark_network_connected(rtt: u64, state: tauri::State<Arc<Mutex<AppState>>>) {
     if let Ok(app_state) = state.lock() {
-        app_state.network_monitor.mark_connected(rtt);
+        if let Ok(monitor) = app_state.network_monitor.lock() {
+            monitor.mark_connected(rtt);
+        }
     }
 }
 
 #[tauri::command]
 fn mark_network_disconnected(state: tauri::State<Arc<Mutex<AppState>>>) {
     if let Ok(app_state) = state.lock() {
-        app_state.network_monitor.mark_disconnected();
+        if let Ok(monitor) = app_state.network_monitor.lock() {
+            monitor.mark_disconnected();
+        }
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let initial_monitor = Arc::new(NetworkMonitor::new(500));
     let app_state = Arc::new(Mutex::new(AppState {
         transcriber: Arc::new(WhisperTranscriber::new()),
-        network_monitor: Arc::new(NetworkMonitor::new(500)),
+        network_monitor: Arc::new(Mutex::new(initial_monitor)),
         webrtc_peer: Arc::new(Mutex::new(None)),
     }));
 

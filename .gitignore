@@ -3,5 +3,9 @@ dist
 .vscode
 .claude
 
+# Environment variables
+.env
+.env.local
+
 # Whisper models (users must download separately)
 src-tauri/models/*.bin

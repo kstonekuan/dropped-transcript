@@ -2,18 +2,22 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::utils;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NetworkMode {
     Simulated,
     Real,
 }
 
-impl NetworkMode {
-    pub fn from_str(s: &str) -> Option<Self> {
+impl std::str::FromStr for NetworkMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "simulated" => Some(Self::Simulated),
-            "real" => Some(Self::Real),
-            _ => None,
+            "simulated" => Ok(Self::Simulated),
+            "real" => Ok(Self::Real),
+            _ => Err(format!("Invalid network mode: {s}")),
         }
     }
 }
@@ -23,26 +27,30 @@ pub struct NetworkStatus {
     pub connection_ok: bool,
     pub rtt: Option<u64>,
     pub timestamp: u64,
-    pub mode: NetworkMode,
+}
+
+/// Internal state containing primitive values
+struct NetworkState {
+    connection_ok: bool,
+    last_rtt: Option<u64>,
+    last_heartbeat: Option<Instant>,
 }
 
 pub struct NetworkMonitor {
-    status: Arc<Mutex<NetworkStatus>>,
-    last_heartbeat: Arc<Mutex<Option<Instant>>>,
+    state: Arc<Mutex<NetworkState>>,
     connection_timeout_ms: u64,
     mode: Arc<Mutex<NetworkMode>>,
 }
 
 impl NetworkMonitor {
+    #[must_use]
     pub fn new(connection_timeout_ms: u64) -> Self {
         Self {
-            status: Arc::new(Mutex::new(NetworkStatus {
+            state: Arc::new(Mutex::new(NetworkState {
                 connection_ok: false,
-                rtt: None,
-                timestamp: current_timestamp_ms(),
-                mode: NetworkMode::Simulated,
+                last_rtt: None,
+                last_heartbeat: None,
             })),
-            last_heartbeat: Arc::new(Mutex::new(None)),
             connection_timeout_ms,
             mode: Arc::new(Mutex::new(NetworkMode::Simulated)),
         }
@@ -52,11 +60,9 @@ impl NetworkMonitor {
         if let Ok(mut m) = self.mode.lock() {
             *m = mode;
         }
-        if let Ok(mut status) = self.status.lock() {
-            status.mode = mode;
-        }
     }
 
+    #[must_use]
     pub fn get_mode(&self) -> NetworkMode {
         self.mode
             .lock()
@@ -65,50 +71,43 @@ impl NetworkMonitor {
     }
 
     pub fn update_status(&self, connection_ok: bool, rtt: Option<u64>) {
-        if let Ok(mut status) = self.status.lock() {
-            status.connection_ok = connection_ok;
-            status.rtt = rtt;
-            status.timestamp = current_timestamp_ms();
-
+        if let Ok(mut state) = self.state.lock() {
+            state.connection_ok = connection_ok;
+            state.last_rtt = rtt;
             if connection_ok {
-                if let Ok(mut last_heartbeat) = self.last_heartbeat.lock() {
-                    *last_heartbeat = Some(Instant::now());
-                }
+                state.last_heartbeat = Some(Instant::now());
             }
         }
     }
 
+    #[must_use]
     pub fn get_status(&self) -> NetworkStatus {
         let mode = self.get_mode();
-        let Ok(status) = self.status.lock() else {
+        let Ok(state) = self.state.lock() else {
             return NetworkStatus {
                 connection_ok: false,
                 rtt: None,
-                timestamp: current_timestamp_ms(),
-                mode,
+                timestamp: utils::current_timestamp_ms(),
             };
         };
 
-        // Only check timeout in Real mode, not in Simulated mode
+        // Compute connection_ok: check timeout in Real mode
         // In Simulated mode, the user manually controls connection state
-        if mode == NetworkMode::Real && status.connection_ok {
-            if let Ok(last_heartbeat) = self.last_heartbeat.lock() {
-                if let Some(last_hb) = *last_heartbeat {
-                    let elapsed = last_hb.elapsed();
-                    if elapsed > Duration::from_millis(self.connection_timeout_ms) {
-                        // Connection timed out
-                        return NetworkStatus {
-                            connection_ok: false,
-                            rtt: None,
-                            timestamp: current_timestamp_ms(),
-                            mode,
-                        };
-                    }
-                }
+        let connection_ok = if mode == NetworkMode::Real && state.connection_ok {
+            if let Some(last_hb) = state.last_heartbeat {
+                last_hb.elapsed() <= Duration::from_millis(self.connection_timeout_ms)
+            } else {
+                false
             }
-        }
+        } else {
+            state.connection_ok
+        };
 
-        status.clone()
+        NetworkStatus {
+            connection_ok,
+            rtt: state.last_rtt,
+            timestamp: utils::current_timestamp_ms(),
+        }
     }
 
     pub fn mark_connected(&self, rtt: u64) {
@@ -122,14 +121,6 @@ impl NetworkMonitor {
     pub fn simulate_heartbeat(&self, rtt: u64) {
         self.mark_connected(rtt);
     }
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn current_timestamp_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }
 
 impl Default for NetworkMonitor {

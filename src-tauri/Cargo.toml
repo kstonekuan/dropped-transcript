@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
+default-run = "dropped-transcript"
 
 [lints.clippy]
 # Enable pedantic lints for better code quality
@@ -28,6 +29,10 @@ panic = "warn"
 name = "dropped_transcript_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "peer"
+path = "src/bin/peer.rs"
+
 [build-dependencies]
 tauri-build = { version = "2.4.1", features = [] }
 
@@ -42,3 +47,8 @@ tokio = { version = "1.47.1", features = ["full"] }
 webrtc = "0.14.0"
 async-trait = "0.1.89"
 interceptor = "0.15.0"
+axum = { version = "0.8.1", features = ["ws"] }
+clap = { version = "4.5.48", features = ["derive"] }
+tower-http = { version = "0.6.2", features = ["cors"] }
+futures = "0.3"
+uuid = { version = "1.11.0", features = ["v4", "serde"] }
